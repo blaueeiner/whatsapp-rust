@@ -653,6 +653,19 @@ impl Client {
             }
             return false;
         }
+        // INFO because this is a peer message that wakes the primary phone (and can
+        // surface there as a "Syncing with WhatsApp" notification) — keep every
+        // occurrence attributable when correlating user reports.
+        info!(
+            target: "Client/AppState",
+            "Sent app-state key request to primary for {} key(s): [{}]",
+            to_request.len(),
+            to_request
+                .iter()
+                .map(hex::encode)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         true
     }
 

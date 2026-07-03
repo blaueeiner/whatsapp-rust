@@ -82,9 +82,22 @@ impl Client {
 
         let mut stored_count = 0;
         let mut failed_count = 0;
+        let mut new_count = 0;
+        // Per-key detail for the summary line, capped so a full key-history dump
+        // (thousands of keys on initial pairing) doesn't explode the log.
+        const DETAIL_CAP: usize = 8;
+        let mut details: Vec<String> = Vec::new();
+        let mut min_ts = i64::MAX;
+        let mut max_ts = i64::MIN;
 
         for key in &keys.keys {
             if let Some(components) = extract_key_components(key) {
+                let existed = key_store
+                    .get_sync_key(components.key_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some();
                 let new_key = crate::store::traits::AppStateSyncKey {
                     key_data: components.data.to_vec(),
                     fingerprint: components.fingerprint_bytes,
@@ -100,16 +113,41 @@ impl Client {
                     failed_count += 1;
                 } else {
                     stored_count += 1;
+                    if !existed {
+                        new_count += 1;
+                    }
+                    min_ts = min_ts.min(components.timestamp);
+                    max_ts = max_ts.max(components.timestamp);
+                    if details.len() < DETAIL_CAP {
+                        details.push(format!(
+                            "{}{} ts={}",
+                            hex::encode(components.key_id),
+                            if existed { " (re-share)" } else { "" },
+                            components.timestamp
+                        ));
+                    }
                 }
             }
         }
 
         if stored_count > 0 || failed_count > 0 {
+            // The key timestamp is stamped by the primary at key creation, so the
+            // ts range distinguishes fresh rotation from history replay.
             log::info!(
                 target: "Client/AppState",
-                "Processed app state key share: {} stored, {} failed.",
+                "Processed app state key share: {} stored ({} new, {} re-shared), {} failed; key ts range [{}..{}]; keys: [{}{}]",
                 stored_count,
-                failed_count
+                new_count,
+                stored_count - new_count,
+                failed_count,
+                if stored_count > 0 { min_ts } else { 0 },
+                if stored_count > 0 { max_ts } else { 0 },
+                details.join(", "),
+                if stored_count > details.len() {
+                    format!(", … {} more", stored_count - details.len())
+                } else {
+                    String::new()
+                }
             );
         }
 

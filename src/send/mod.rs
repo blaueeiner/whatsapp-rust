@@ -22,6 +22,16 @@ use thiserror::Error;
 mod actions;
 mod tctoken_lifecycle;
 
+/// Coarse, log-safe kind label for a peer message (protocol message type name
+/// or a fallback), used by the peer-send INFO log in `send_message_impl`.
+fn peer_message_kind(message: &wa::Message) -> String {
+    if let Some(pm) = message.protocol_message.as_deref() {
+        format!("protocol/{}", pm.r#type().as_str_name())
+    } else {
+        "non-protocol".to_string()
+    }
+}
+
 /// Error returned by the message send path ([`Client::send_message`],
 /// [`Client::send_text`], [`Client::forward_message`], reactions, edits,
 /// revokes, pins, polls, events, comments, status) and the bot
@@ -1226,6 +1236,18 @@ impl Client {
         extra_stanza_nodes: Vec<Node>,
         stanza_type_override: Option<StanzaType>,
     ) -> Result<(), anyhow::Error> {
+        if peer {
+            // Every companion→primary peer message can wake the user's phone and
+            // may surface there as a "Syncing with WhatsApp on <device>"
+            // notification. Log each one at INFO so user-visible pushes can be
+            // correlated with the exact message we sent.
+            log::info!(
+                target: "Client/PeerMsg",
+                "Sending peer message to {}: {}",
+                to.observe(),
+                peer_message_kind(message)
+            );
+        }
         // Newsletters are plaintext channels and never use the E2E path. Text
         // sends go through the <plaintext> branch in send_message_with_options;
         // edit/revoke have dedicated plaintext methods (newsletter().edit_message

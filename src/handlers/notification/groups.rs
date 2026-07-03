@@ -36,6 +36,18 @@ pub(crate) fn handle_server_sync_notification(
     }
 
     if !collections.is_empty() {
+        // INFO so app-state sync triggers stay attributable when correlating
+        // key requests/shares (peer traffic that wakes the primary phone).
+        log::info!(
+            target: "Client/AppState",
+            "server_sync notification: {} dirty collection(s): {}",
+            collections.len(),
+            collections
+                .iter()
+                .map(|(name, version)| format!("{name:?} v{version}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         let client_clone = client.clone();
         let generation = client
             .connection_generation
