@@ -74,7 +74,12 @@ impl Client {
             err(Debug)
         )
     )]
-    pub(crate) async fn add_lid_pn_mapping(
+    // pub (not pub(crate)): consumers that learn LID-PN pairs from sources the
+    // library does not process itself (e.g. app-state ContactAction mutations,
+    // which carry lidJid/pnJid) must feed them through here so cache, store,
+    // and session migration stay coherent instead of writing the backend
+    // mapping table behind the cache's back.
+    pub async fn add_lid_pn_mapping(
         &self,
         lid: &str,
         phone_number: &str,
@@ -220,6 +225,68 @@ impl Client {
                 }
             }))
             .detach();
+    }
+
+    /// Handle the primary's 1:1 LID-migration mapping push (WA Web
+    /// HandleMsgProcess -> `setLidMigrationMappings`): a bulk payload of
+    /// PN-LID pairs for the account's existing 1:1 chats. Learns the pairs
+    /// through the standard batch path (cache warm awaited, persist and
+    /// session/registry migrations detached).
+    ///
+    /// Backport note: main additionally latches the account's 1:1-LID-migrated
+    /// wire-addressing flag here; that infrastructure (ab prop + device flag)
+    /// does not exist on this branch, so this backport only learns the pairs.
+    pub(crate) async fn handle_lid_migration_mapping_sync(
+        self: &Arc<Self>,
+        sync: &waproto::whatsapp::LidMigrationMappingSyncMessage,
+    ) {
+        use prost::Message as _;
+
+        let Some(payload_bytes) = sync.encoded_mapping_payload.as_deref() else {
+            log::warn!("lid_migration_mapping_sync without payload");
+            return;
+        };
+        let payload = match waproto::whatsapp::LidMigrationMappingSyncPayload::decode(payload_bytes)
+        {
+            Ok(p) => p,
+            Err(e) => {
+                log::warn!("Failed to decode LID migration mapping payload: {e}");
+                return;
+            }
+        };
+
+        let mappings: Vec<(String, String)> = payload
+            .pn_to_lid_mappings
+            .iter()
+            .filter_map(|mapping| {
+                // Absent (or explicit-zero) scalar fields decode as 0; a "0"
+                // user would poison the cache, and a zero latest_lid falls
+                // back to the required assigned_lid instead of dropping the
+                // whole mapping.
+                let lid = mapping
+                    .latest_lid
+                    .filter(|&l| l != 0)
+                    .unwrap_or(mapping.assigned_lid);
+                if mapping.pn == 0 || lid == 0 {
+                    log::warn!("Skipping migration mapping with zero pn/lid");
+                    return None;
+                }
+                Some((lid.to_string(), mapping.pn.to_string()))
+            })
+            .collect();
+        if mappings.is_empty() {
+            return;
+        }
+        log::info!(
+            "LID migration mapping sync provided {} PN-LID mappings; learning",
+            mappings.len()
+        );
+        self.learn_lid_pn_mappings_batch(
+            mappings,
+            crate::lid_pn_cache::LearningSource::MigrationSyncLatest,
+            false,
+        )
+        .await;
     }
 
     async fn record_lid_pn_in_memory(
